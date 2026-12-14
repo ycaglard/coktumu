@@ -25,3 +25,8 @@ server/data
 *.njsproj
 *.sln
 *.sw?
+
+# Local environment (INDEXNOW_KEY etc.)
+.env
+.env.*
+!.env.example
