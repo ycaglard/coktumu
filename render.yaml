@@ -1,0 +1,25 @@
+# Render Blueprint: New + > Blueprint, pick this repo.
+# A persistent disk and an always-on instance both need a paid plan (starter).
+services:
+  - type: web
+    name: coktumu
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: node server/index.js
+    healthCheckPath: /api/sites
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: VITE_SITE_URL
+        value: https://sitecoktu.com
+      - key: INDEXNOW_KEY
+        sync: false # set in the dashboard (any random string)
+      - key: DATA_DIR
+        value: /var/data
+      - key: SAMPLE_EVERY_MIN
+        value: 5
+    disk:
+      name: history
+      mountPath: /var/data
+      sizeGB: 1
