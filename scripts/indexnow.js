@@ -1,3 +1,4 @@
+try { process.loadEnvFile() } catch {} // load .env if present
 // Tells Bing, Yandex and other IndexNow search engines that your pages exist or changed.
 // (Google does not support IndexNow: submit sitemap.xml in Search Console instead.)
 //

@@ -1,3 +1,4 @@
+try { process.loadEnvFile() } catch {} // load .env if present
 // Runs after `vite build` (client) and `vite build --ssr` (see package.json "build").
 // Renders every page to static HTML, so search engines get full content, titles, meta tags and JSON-LD
 // without running JavaScript. Also writes sitemap.xml, robots.txt, 404.html and the IndexNow key file.
