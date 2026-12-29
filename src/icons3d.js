@@ -260,7 +260,7 @@ function ensureRenderer() {
     camera.position.set(0, 0, 6)
     return true
   } catch {
-    failed = true // WebGL unavailable: callers fall back to a plain letter
+    failed = true // WebGL unavailable: callers keep the static icon
     return false
   }
 }
@@ -316,8 +316,10 @@ function dispose(scene) {
 export function mountIcon(id, canvas, isActive) {
   if (!ensureRenderer()) return null
   canvas.width = canvas.height = Math.round(SIZE * Math.min(window.devicePixelRatio || 1, 2))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
   const { scene, pivot } = makeScene(id)
-  const item = { canvas, ctx: canvas.getContext('2d'), scene, pivot, isActive, angle: REST_ANGLE, t: Math.random() * TAU, dirty: true }
+  const item = { canvas, ctx, scene, pivot, isActive, angle: REST_ANGLE, t: Math.random() * TAU, dirty: true }
   items.add(item)
   if (!raf) {
     last = performance.now()

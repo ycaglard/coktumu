@@ -1,20 +1,21 @@
-// Zero-dependency status checker (Node 18+).
-//   GET /api/check/:slug  -> { slug, status: 'up'|'down', code, ms, checkedAt, cached }
+// Node status checker and HTML server (production uses Node 22).
+//   GET /api/check/:slug  -> { slug, status: 'up'|'down'|'unknown', code, ms, checkedAt, cached }
 //   GET /api/sites        -> list of { slug, name, url }
 // In production it also serves the built front end from ../dist.
 import http from 'node:http'
 import https from 'node:https'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { sites, findSite, sitePath } from '../src/sites.js'
+import { sites, findSite, findCategoryBySlug } from '../src/sites.js'
 import * as history from './history.js'
+import { fillPage } from './render-page.js'
+import { isCanonicalPath, redirectPath } from '../src/paths.js'
 
 const PORT = process.env.PORT || 3001
 const TIMEOUT_MS = 8_000 // per request
-const DEADLINE_MS = 15_000 // hard cap for one site's whole check (HEAD + GET + retry)
-const RETRIES = 1
+const DEADLINE_MS = 15_000 // includes any retry
 const CACHE_TTL_MS = 30_000
 const MAX_CONCURRENT = 15
 const UA =
@@ -60,13 +61,13 @@ const limit = (fn) =>
 // for exactly those errors. Self-signed certs (typical ISP block pages) are NOT excused.
 const CHAIN_ERRORS = new Set(['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT'])
 
-function requestInsecure(url, method, redirects = 5) {
+function requestInsecure(url, signal, redirects = 5) {
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { method, headers: BROWSER_HEADERS, rejectUnauthorized: false, timeout: TIMEOUT_MS }, (res) => {
+    const req = https.request(url, { headers: BROWSER_HEADERS, rejectUnauthorized: false, signal, timeout: TIMEOUT_MS }, (res) => {
       res.resume()
       const loc = res.headers.location
       if (res.statusCode >= 300 && res.statusCode < 400 && loc && redirects > 0) {
-        return requestInsecure(new URL(loc, url).href, method, redirects - 1).then(resolve, reject)
+        return requestInsecure(new URL(loc, url).href, signal, redirects - 1).then(resolve, reject)
       }
       resolve(res.statusCode)
     })
@@ -76,86 +77,81 @@ function requestInsecure(url, method, redirects = 5) {
   })
 }
 
-async function request(url, method) {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+async function request(url, deadline) {
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(TIMEOUT_MS)])
   try {
-    const res = await fetch(url, {
-      method,
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: BROWSER_HEADERS,
-    })
+    const res = await fetch(url, { redirect: 'follow', signal, headers: BROWSER_HEADERS })
     res.body?.cancel().catch(() => {})
     return res.status
   } catch (err) {
-    if (CHAIN_ERRORS.has(err?.cause?.code)) return requestInsecure(url, method)
+    if (CHAIN_ERRORS.has(err?.cause?.code)) return requestInsecure(url, signal)
     throw err
-  } finally {
-    clearTimeout(timer)
   }
 }
 
-// A response below 500 means the server is alive (401/403/429 are usually bot protection, not outages).
-const isUp = (code) => code > 0 && code < 500
+const isSuccess = (code) => code >= 200 && code < 300
+const isServerError = (code) => code >= 500 && code < 600
 
-async function probeInner(url) {
-  let code = 0
-  for (let attempt = 0; attempt <= RETRIES; attempt++) {
-    for (const method of ['HEAD', 'GET']) {
-      try {
-        code = await request(url, method)
-        // some servers reject HEAD; fall through to GET in that case
-        if (method === 'HEAD' && (code === 405 || code === 501 || code >= 400)) continue
-        return code
-      } catch {
-        code = 0
-      }
-    }
-    if (isUp(code)) return code
+async function probe(url) {
+  const deadline = AbortSignal.timeout(DEADLINE_MS)
+  // GET measures the request a visitor makes. Cancel the body after reading status.
+  const sendProbe = () => request(url, deadline).catch(() => 0)
+  const code = await sendProbe()
+  if (isSuccess(code)) return { status: 'up', code }
+  if (isServerError(code)) {
+    const retry = await sendProbe()
+    if (isSuccess(retry)) return { status: 'up', code: retry }
+    if (isServerError(retry)) return { status: 'down', code: retry }
+    return { status: 'unknown', code: retry }
   }
-  return code
+  // A 4xx, an unresolved redirect or a transport failure is inconclusive.
+  return { status: 'unknown', code }
 }
 
-const cache = new Map() // slug -> { at, promise }
-
-// Never let a single slow site hold a worker slot (or the UI) longer than DEADLINE_MS.
-const probe = (url) =>
-  Promise.race([probeInner(url), new Promise((resolve) => setTimeout(() => resolve(0), DEADLINE_MS))])
+const sampleMinutes = Number(process.env.SAMPLE_EVERY_MIN || 5)
+const SAMPLE_EVERY_MS = (Number.isFinite(sampleMinutes) && sampleMinutes > 0 ? sampleMinutes : 5) * 60_000
+const FRESH_FOR_MS = SAMPLE_EVERY_MS * 2
+const cache = new Map()
 
 function getStatus(site) {
   const hit = cache.get(site.slug)
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise.then((r) => ({ ...r, cached: true }))
+  if (hit && Date.now() < hit.expiresAt) return hit.promise.then((r) => ({ ...r, cached: true }))
 
-  const promise = limit(async () => {
+  const entry = { expiresAt: Infinity }
+  entry.promise = limit(async () => {
     const start = Date.now()
-    const code = await probe(site.url)
+    const result = await probe(site.url)
+    const checkedAt = Date.now()
     return {
       slug: site.slug,
-      status: isUp(code) ? 'up' : 'down',
-      code,
-      ms: isUp(code) ? Date.now() - start : null,
-      checkedAt: new Date().toISOString(),
+      ...result,
+      ms: result.status === 'up' ? checkedAt - start : null,
+      checkedAt: new Date(checkedAt).toISOString(),
+      expiresAt: checkedAt + FRESH_FOR_MS,
       cached: false,
     }
-  })
-  cache.set(site.slug, { at: Date.now(), promise })
-  return promise
+  }).finally(() => { entry.expiresAt = Date.now() + CACHE_TTL_MS })
+  cache.set(site.slug, entry)
+  return entry.promise
 }
 
-// ---- scheduled checks (feeds the 24h history shown on detail pages) ----
-const SAMPLE_EVERY_MS = Number(process.env.SAMPLE_EVERY_MIN || 5) * 60_000
+// Only the scheduled sampler writes history. A recently cached check can serve as
+// a sample, using its actual timestamp so it cannot be counted twice.
 history.load()
+let sampling = false
 async function sampleAll() {
-  await Promise.all(
-    sites.map(async (s) => {
-      try {
-        const r = await getStatus(s)
-        if (!r.cached) history.record(s.slug, r.status === 'up', r.ms)
-      } catch {}
-    }),
-  )
-  history.save()
+  if (sampling) return
+  sampling = true
+  try {
+    await Promise.allSettled(sites.map(async (site) => {
+      history.record(await getStatus(site))
+    }))
+    history.save()
+  } catch (err) {
+    console.error('Could not save monitoring history', err)
+  } finally {
+    sampling = false
+  }
 }
 sampleAll()
 setInterval(sampleAll, SAMPLE_EVERY_MS).unref?.()
@@ -170,36 +166,74 @@ const json = (res, status, body) => {
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const dist = path.resolve(here, '../dist')
-const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' }
+const ssrDir = new URL('../dist-ssr/', import.meta.url)
+const templatePath = new URL('template.html', ssrDir)
+let renderer = null
+if (existsSync(templatePath)) {
+  try {
+    const [module, template] = await Promise.all([
+      import(new URL('entry-server.js', ssrDir).href),
+      readFile(templatePath, 'utf8'),
+    ])
+    renderer = { template, render: module.render }
+  } catch (err) {
+    console.error('Could not load HTML renderer', err)
+  }
+}
 
-const mimeOf = (f) => (mime[path.extname(f)] || 'application/octet-stream') + (/\.(html|js|css|json|svg)$/.test(f) ? '; charset=utf-8' : '')
+function scheduledObservations(entries, now = Date.now()) {
+  return Object.fromEntries(entries.map(({ slug }) => [slug, history.latest(slug, now, FRESH_FOR_MS)]))
+}
+
+function initialSnapshot(routePath) {
+  const now = Date.now()
+  const detail = routePath.match(/^\/([a-z0-9-]+)-coktu-mu$/)
+  const category = findCategoryBySlug(routePath.split('/')[2])
+  const entries = detail
+    ? [findSite(detail[1])].filter(Boolean)
+    : category ? sites.filter((site) => site.category === category.id) : sites
+  return {
+    observations: scheduledObservations(entries, now),
+    history: detail ? history.summary(detail[1], FRESH_FOR_MS, Math.floor(now / 1000)) : null,
+  }
+}
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain', '.xml': 'application/xml' }
+
+const mimeOf = (f) => (mime[path.extname(f)] || 'application/octet-stream') + (/\.(html|js|css|json|svg|txt|xml)$/.test(f) ? '; charset=utf-8' : '')
 
 async function send(res, status, file, headers = {}) {
   res.writeHead(status, { 'content-type': mimeOf(file), ...headers })
   res.end(await readFile(file))
 }
 
-async function serveStatic(req, res) {
+async function serveStatic(requestUrl, res) {
   let rel
   try {
-    rel = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+    rel = decodeURIComponent(requestUrl.pathname)
   } catch {
-    rel = '/__bad__'
+    rel = ''
   }
 
-  // Old URLs -> new search-friendly URLs (permanent redirect).
-  const old = rel.match(/^\/site\/([a-z0-9-]+)\/?$/)
-  if (old) {
-    const site = findSite(old[1])
-    if (site) return void res.writeHead(301, { location: sitePath(site) }).end()
-  }
-  // Canonical form has no trailing slash.
-  if (rel.length > 1 && rel.endsWith('/')) return void res.writeHead(301, { location: rel.slice(0, -1) }).end()
+  const known = isCanonicalPath(rel)
+  const destination = redirectPath(rel) ?? (known && rel !== requestUrl.pathname ? rel : null)
+  if (destination) return void res.writeHead(301, { location: destination + requestUrl.search }).end()
 
-  const candidates = [path.join(dist, rel), path.join(dist, rel, 'index.html')]
-  for (const f of candidates) {
-    if (!f.startsWith(dist + path.sep) && f !== dist) continue // path traversal guard
-    if (existsSync(f) && (await import('node:fs')).statSync(f).isFile()) {
+  if (known && renderer) {
+    try {
+      const snapshot = initialSnapshot(rel)
+      const html = fillPage(renderer.template, await renderer.render(rel, snapshot), snapshot)
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      return res.end(html)
+    } catch (err) {
+      console.error(`Could not render ${rel}; serving prerendered page`, err)
+    }
+  }
+
+  // HTML files are public only through their canonical route or the 404 handler.
+  const f = known ? path.join(dist, rel, 'index.html') : path.join(dist, rel)
+  if (f.startsWith(dist + path.sep) && (known || path.extname(f).toLowerCase() !== '.html')) {
+    const info = await stat(f).catch(() => null)
+    if (info?.isFile()) {
       const cache = rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
       return send(res, 200, f, { 'cache-control': cache })
     }
@@ -212,10 +246,25 @@ async function serveStatic(req, res) {
 
 http
   .createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://x')
+    let requestUrl
+    try {
+      if (!req.url?.startsWith('/')) throw new Error('Expected a relative request target')
+      requestUrl = new URL(`http://localhost${req.url}`)
+    } catch {
+      return json(res, 400, { error: 'invalid request URL' })
+    }
+    const { pathname, searchParams } = requestUrl
 
     if (pathname === '/api/sites') {
       return json(res, 200, sites.map(({ slug, name, url }) => ({ slug, name, url })))
+    }
+
+    if (pathname === '/api/status') {
+      const slug = searchParams.get('category')
+      const category = slug === null ? null : findCategoryBySlug(slug)
+      if (slug !== null && !category) return json(res, 404, { error: 'unknown category' })
+      const entries = category ? sites.filter((site) => site.category === category.id) : sites
+      return json(res, 200, { observations: scheduledObservations(entries) })
     }
 
     const m = pathname.match(/^\/api\/check\/([a-z0-9-]+)$/)
@@ -229,11 +278,11 @@ http
     const h = pathname.match(/^\/api\/history\/([a-z0-9-]+)$/)
     if (h) {
       if (!findSite(h[1])) return json(res, 404, { error: 'unknown site' })
-      return json(res, 200, history.summary(h[1]))
+      return json(res, 200, history.summary(h[1], FRESH_FOR_MS))
     }
 
     if (pathname.startsWith('/api/')) return json(res, 404, { error: 'not found' })
-    if (existsSync(dist)) return serveStatic(req, res)
+    if (existsSync(dist)) return serveStatic(requestUrl, res)
     res.writeHead(404).end('Run `npm run dev` for the front end, or `npm run build` first.')
   })
   .listen(PORT, () => console.log(`Çöktü mü? API listening on http://localhost:${PORT}`))

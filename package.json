@@ -10,7 +10,8 @@
     "build": "vite build && vite build --ssr src/entry-server.js --outDir dist-ssr && node scripts/prerender.js",
     "build:client": "vite build",
     "indexnow": "node scripts/indexnow.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "npm run build && node --test"
   },
   "dependencies": {
     "three": "^0.187.0",

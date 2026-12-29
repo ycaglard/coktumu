@@ -5,16 +5,16 @@ services:
     name: coktumu
     runtime: node
     plan: starter
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci && npm test
     startCommand: node server/index.js
-    healthCheckPath: /api/sites
+    healthCheckPath: /
     envVars:
       - key: NODE_VERSION
         value: 22
       - key: VITE_SITE_URL
         value: https://sitecoktu.com
       - key: INDEXNOW_KEY
-        sync: false # set in the dashboard (any random string)
+        sync: false # optional dashboard key, 8–128 letters, digits or hyphens
       - key: DATA_DIR
         value: /var/data
       - key: SAMPLE_EVERY_MIN

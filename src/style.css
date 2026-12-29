@@ -77,3 +77,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; background: var(--bg); }
 #app { width: 100%; }
+@media (max-width: 520px) {
+  /* Leave room for the fixed theme button above the first route breadcrumb. */
+  #app { padding-top: 20px; }
+}

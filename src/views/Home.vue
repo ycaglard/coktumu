@@ -1,8 +1,8 @@
 <script setup>
-import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { sites, categories, categoryPath } from '../sites.js'
-import { checkMany, newState } from '../check.js'
+import { checkMany, newState, statusCounts, statusSummary, loadScheduledStatuses, useInitialSnapshot, useStatusExpiry } from '../check.js'
 import CategoryIcon from '../components/CategoryIcon.vue'
 import SiteCard from '../components/SiteCard.vue'
 
@@ -13,13 +13,26 @@ const GAP = 16
 const route = useRoute()
 const router = useRouter()
 
-const items = reactive(sites.map((s) => ({ ...s, ...newState() })))
+const initial = useInitialSnapshot()
+const items = reactive(sites.map((s) => ({ ...s, ...newState(initial?.observations[s.slug]) })))
+useStatusExpiry(() => items)
 
 // ---- category slider ----
 // Starts at 0 so the prerendered HTML and the first client render match; ?k= is applied after mount.
 const index = ref(0)
 const dir = ref(1) // 1 = moved right, -1 = moved left (drives the grid transition)
 const current = computed(() => categories[index.value])
+const viewport = ref(null)
+const animatedIcons = ref(false)
+const sliderVisible = ref(false)
+const foreground = ref(false)
+const reducedMotion = ref(true)
+const showAnimation = computed(() => animatedIcons.value && sliderVisible.value && foreground.value && !reducedMotion.value)
+let observer
+let motion
+const syncVisibility = () => { foreground.value = !document.hidden }
+const syncMotion = () => { reducedMotion.value = motion?.matches ?? false }
+
 
 function go(i) {
   const next = Math.min(categories.length - 1, Math.max(0, i))
@@ -35,14 +48,10 @@ watch(index, () => router.replace({ query: { k: current.value.id } }))
 
 const visible = computed(() => items.filter((i) => i.category === current.value.id))
 
-const stats = (id) => {
-  const list = items.filter((i) => i.category === id)
-  return {
-    total: list.length,
-    down: list.filter((i) => i.status === 'down').length,
-    loading: list.some((i) => i.status === 'checking'),
-  }
-}
+const stats = computed(() => Object.fromEntries(categories.map(({ id }) => {
+  const list = items.filter((item) => item.category === id)
+  return [id, { total: list.length, ...statusCounts(list) }]
+})))
 
 // swipe support
 let touchX = null
@@ -54,35 +63,82 @@ const onTouchEnd = (e) => {
   if (Math.abs(dx) > 40) (dx < 0 ? next : prev)()
 }
 
-const onKey = (e) => {
-  if (e.key === 'ArrowLeft') prev()
-  else if (e.key === 'ArrowRight') next()
+async function onKey(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  if (event.key === 'Home') go(0)
+  else if (event.key === 'End') go(categories.length - 1)
+  else if (event.key === 'ArrowLeft') prev()
+  else next()
+  await nextTick()
+  viewport.value?.querySelector('button[aria-pressed="true"]')?.focus({ preventScroll: true })
 }
 
-// ---- checks ----
-// Selected category first, so what the user is looking at resolves soonest.
-const checkAll = () => {
-  const first = current.value.id
-  const ordered = [...items].sort((a, b) => (a.category === first ? 0 : 1) - (b.category === first ? 0 : 1))
-  return checkMany(ordered.map((i) => [i.slug, i]))
+// The aggregate comes from scheduled observations. User refresh checks only the visible list.
+const loading = ref(false)
+let refresh
+let snapshotRequest
+
+async function refreshVisible() {
+  if (loading.value) return
+  const controller = new AbortController()
+  refresh = controller
+  loading.value = true
+  const visibleItems = [...visible.value]
+  try {
+    await checkMany(visibleItems, controller.signal)
+  } finally {
+    if (refresh === controller) loading.value = false
+  }
+}
+
+async function loadSnapshot() {
+  if (snapshotRequest) return
+  snapshotRequest = new AbortController()
+  try {
+    await loadScheduledStatuses(items, snapshotRequest.signal)
+  } finally {
+    snapshotRequest = null
+  }
 }
 
 onMounted(() => {
   const k = categories.findIndex((c) => c.id === route.query.k)
   if (k > 0) index.value = k
-  window.addEventListener('keydown', onKey)
-  checkAll()
-})
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+  if (!initial) loadSnapshot()
 
-const loading = computed(() => items.some((i) => i.status === 'checking'))
-const downCount = computed(() => items.filter((i) => i.status === 'down').length)
-const unknownCount = computed(() => items.filter((i) => i.status === 'unknown').length)
+  if (typeof IntersectionObserver === 'function' && viewport.value) {
+    observer = new IntersectionObserver(([entry]) => { sliderVisible.value = entry.isIntersecting })
+    observer.observe(viewport.value)
+  } else sliderVisible.value = true
+
+  motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+  motion?.addEventListener?.('change', syncMotion)
+  document.addEventListener('visibilitychange', syncVisibility)
+  syncMotion()
+  syncVisibility()
+})
+watch(current, () => {
+  refresh?.abort()
+  loading.value = false
+  if (visible.value.some((item) => !item.checkedAt || item.status === 'stale')) {
+    loadSnapshot()
+  }
+})
+onUnmounted(() => {
+  refresh?.abort()
+  snapshotRequest?.abort()
+  observer?.disconnect()
+  motion?.removeEventListener?.('change', syncMotion)
+  document.removeEventListener('visibilitychange', syncVisibility)
+})
+
 const summary = computed(() => {
-  if (loading.value) return { cls: 'checking', text: 'Siteler kontrol ediliyor…' }
-  if (unknownCount.value === items.length) return { cls: 'checking', text: 'Durum sunucusuna ulaşılamıyor' }
-  if (downCount.value === 0) return { cls: 'up', text: 'Tüm siteler çalışıyor' }
-  return { cls: 'down', text: `${downCount.value} site erişilemiyor` }
+  const { up, down } = statusCounts(items)
+  return {
+    cls: down ? 'down' : up === items.length ? 'up' : 'checking',
+    text: statusSummary(items),
+  }
 })
 </script>
 
@@ -96,11 +152,11 @@ const summary = computed(() => {
     <section class="banner" :class="summary.cls">
       <span class="pulse"></span>
       <strong>{{ summary.text }}</strong>
-      <button :disabled="loading" @click="checkAll">
+      <button :disabled="loading" @click="refreshVisible">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :class="{ spin: loading }">
           <path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" />
         </svg>
-        Yenile
+        Kategoriyi yenile
       </button>
     </section>
 
@@ -110,7 +166,7 @@ const summary = computed(() => {
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
       </button>
 
-      <div class="viewport" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
+      <div ref="viewport" class="viewport" @keydown="onKey" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd">
         <ul class="track" :style="{ transform: `translateX(${-(index * (ITEM + GAP) + ITEM / 2)}px)` }">
           <li
             v-for="(c, i) in categories"
@@ -118,16 +174,17 @@ const summary = computed(() => {
             class="cat"
             :class="{ active: i === index }"
             :style="{ '--d': Math.abs(i - index) }"
-            :aria-current="i === index"
-            @click="go(i)"
           >
-            <CategoryIcon :id="c.id" :size="64" :active="i === index" />
-            <strong>{{ c.name }}</strong>
-            <small>
-              <template v-if="stats(c.id).loading">{{ stats(c.id).total }} site · …</template>
-              <template v-else-if="stats(c.id).down"><b class="bad">{{ stats(c.id).down }} çöktü</b> · {{ stats(c.id).total }} site</template>
-              <template v-else>{{ stats(c.id).total }} site</template>
-            </small>
+            <button type="button" class="category-button" :aria-pressed="i === index"
+              :tabindex="i === index ? 0 : -1" @click="go(i)">
+              <CategoryIcon :id="c.id" :size="64" :animate="showAnimation && i === index" />
+              <strong>{{ c.name }}</strong>
+              <small>
+                {{ stats[c.id].total }} site
+                <b v-if="stats[c.id].down" class="bad"> · {{ stats[c.id].down }} hata</b>
+                <template v-if="stats[c.id].unknown"> · {{ stats[c.id].unknown }} bilinmiyor</template>
+              </small>
+            </button>
           </li>
         </ul>
       </div>
@@ -137,8 +194,13 @@ const summary = computed(() => {
       </button>
     </section>
 
-    <div class="dots" aria-hidden="true">
-      <i v-for="(c, i) in categories" :key="c.id" :class="{ on: i === index }" @click="go(i)"></i>
+    <div class="slider-footer">
+      <div class="dots" aria-hidden="true">
+        <i v-for="(c, i) in categories" :key="c.id" :class="{ on: i === index }"></i>
+      </div>
+      <button type="button" class="motion-toggle" :aria-pressed="animatedIcons" @click="animatedIcons = !animatedIcons">
+        3B simgeler
+      </button>
     </div>
 
     <div class="title-row">
@@ -157,7 +219,7 @@ const summary = computed(() => {
       <RouterLink v-for="c in categories" :key="c.id" :to="categoryPath(c)">{{ c.name }}</RouterLink>
     </nav>
 
-    <footer>Durum bilgisi sunucu tarafından yapılan HTTP kontrolüne dayanır.</footer>
+    <footer>Durum bilgisi izleme sunucumuzdan yapılan son HTTP kontrollerine dayanır.</footer>
   </main>
 </template>
 
@@ -216,21 +278,32 @@ h1 span { color: var(--accent); }
 }
 .cat {
   flex: none; width: var(--w); height: 156px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-  padding: 12px; text-align: center; cursor: pointer; user-select: none;
+  user-select: none;
   background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
   transform: scale(max(0.62, calc(1 - var(--d) * 0.14)));
   opacity: max(0.25, calc(1 - var(--d) * 0.3));
   transition: transform .55s cubic-bezier(.22, 1, .36, 1), opacity .55s, box-shadow .55s, border-color .55s;
 }
+.category-button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 100%; height: 100%; padding: 10px; border: 0; border-radius: inherit;
+  color: inherit; font: inherit; background: none; text-align: center; cursor: pointer;
+}
+.category-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .cat:hover:not(.active) { border-color: var(--accent); }
 .cat.active { cursor: default; border-color: var(--accent); box-shadow: 0 0 0 3px var(--wait-bg), var(--shadow); }
 .cat strong { font-size: 0.95rem; line-height: 1.2; }
 .cat small { color: var(--muted); font-size: 0.75rem; }
 .bad { color: var(--down); font-weight: 600; }
 
-.dots { display: flex; justify-content: center; gap: 6px; margin: 8px 0 24px; }
-.dots i { width: 6px; height: 6px; border-radius: 999px; background: var(--border); cursor: pointer; transition: width .3s, background .3s; }
+.slider-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin: 4px 0 20px; }
+.dots { display: flex; align-items: center; gap: 5px; }
+.motion-toggle {
+  min-height: 36px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border);
+  color: var(--muted); background: var(--surface); font: inherit; font-size: .75rem; cursor: pointer;
+}
+.motion-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.dots i { width: 6px; height: 6px; border-radius: 999px; background: var(--border); transition: width .3s, background .3s; }
 .dots i.on { width: 22px; background: var(--accent); }
 
 .title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
@@ -258,10 +331,12 @@ h1 span { color: var(--accent); }
 footer { margin-top: 28px; text-align: center; color: var(--muted); font-size: 0.8rem; }
 
 @media (max-width: 520px) {
-  .nav { width: 38px; height: 38px; }
+  .banner { flex-wrap: wrap; }
   .grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .motion-toggle { display: none; }
+  .spin { animation: none; }
   .track, .cat, .to-left-enter-active, .to-left-leave-active, .to-right-enter-active, .to-right-leave-active { transition-duration: .01ms; }
 }
 </style>

@@ -1,29 +1,38 @@
 try { process.loadEnvFile() } catch {} // load .env if present
-// Tells Bing, Yandex and other IndexNow search engines that your pages exist or changed.
-// (Google does not support IndexNow: submit sitemap.xml in Search Console instead.)
-//
-//   1. Pick a key (8-128 chars, letters/digits/dashes), e.g. `openssl rand -hex 16`.
-//   2. Build with it:   INDEXNOW_KEY=<key> VITE_SITE_URL=https://your-domain npm run build
-//      (this writes dist/<key>.txt, which the server then serves at /<key>.txt)
-//   3. After deploying: INDEXNOW_KEY=<key> npm run indexnow
 import { readFile } from 'node:fs/promises'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const key = process.env.INDEXNOW_KEY
-if (!key) {
-  console.error('Set INDEXNOW_KEY (see the comment at the top of this file).')
-  process.exit(1)
+const args = process.argv.slice(2)
+const firstPublish = args.length === 1 && args[0] === '--all'
+if (!args.length || (!firstPublish && args.some((arg) => !arg.startsWith('/') || arg.startsWith('//')))) {
+  throw new Error('Pass changed canonical paths, or --all for an initial submission')
 }
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const xml = await readFile(path.join(root, 'dist', 'sitemap.xml'), 'utf8')
-const urlList = [...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1])
-const host = new URL(urlList[0]).host
+const key = process.env.INDEXNOW_KEY
+if (!key || !/^[a-z0-9-]{8,128}$/i.test(key)) throw new Error('Set a valid INDEXNOW_KEY')
 
+const dist = new URL('../dist/', import.meta.url)
+const xml = await readFile(new URL('sitemap.xml', dist), 'utf8')
+const known = [...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => new URL(match[1]))
+const origin = known[0]?.origin
+if (!origin || known.some((url) => url.origin !== origin)) throw new Error('Invalid sitemap origin')
+const byPath = new Map(known.map(({ pathname, href }) => [pathname, href]))
+const urlList = firstPublish ? known.map(({ href }) => href) : [...new Set(args)].map((path) => {
+  const url = byPath.get(path)
+  if (!url) throw new Error(`Not a canonical sitemap path: ${path}`)
+  return url
+})
+const keyLocation = new URL(`${key}.txt`, origin).href
+const keyFile = await fetch(keyLocation, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
+if (!keyFile.ok || (await keyFile.text()).trim() !== key) {
+  throw new Error('The deployed IndexNow key does not match this build')
+}
+
+const host = new URL(origin).host
 const res = await fetch('https://api.indexnow.org/indexnow', {
   method: 'POST',
   headers: { 'content-type': 'application/json; charset=utf-8' },
-  body: JSON.stringify({ host, key, keyLocation: `https://${host}/${key}.txt`, urlList }),
+  body: JSON.stringify({ host, key, keyLocation, urlList }),
+  signal: AbortSignal.timeout(10_000),
 })
-console.log(`IndexNow: submitted ${urlList.length} URLs for ${host} -> HTTP ${res.status}`)
+if (!res.ok) throw new Error(`IndexNow rejected the request with HTTP ${res.status}`)
+console.log(`IndexNow: accepted ${urlList.length} URLs for ${host} (HTTP ${res.status})`)

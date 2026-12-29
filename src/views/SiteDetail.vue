@@ -1,10 +1,11 @@
 <script setup>
-import { computed, reactive, ref, watch, onMounted } from 'vue'
+import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { findSite, findCategory, categoryPath, sitePath, related } from '../sites.js'
-import { check, loadHistory, newState, label, host, favicon } from '../check.js'
-import { faqFor } from '../seo-data.js'
+import { check, loadHistory, newState, label, host, useInitialSnapshot, useStatusExpiry } from '../check.js'
+import { faqFor } from '../service-guides.js'
 import NotFound from './NotFound.vue'
+import SiteIcon from '../components/SiteIcon.vue'
 
 const route = useRoute()
 const site = computed(() => findSite(route.params.slug))
@@ -12,37 +13,46 @@ const category = computed(() => (site.value ? findCategory(site.value.category) 
 const faq = computed(() => (site.value ? faqFor(site.value) : []))
 const others = computed(() => (site.value ? related(site.value, 6) : []))
 
-const state = reactive(newState())
-const history = ref(null)
+const initial = useInitialSnapshot()
+const state = reactive(newState(initial?.observations[site.value?.slug]))
+const history = ref(initial?.history ?? null)
+useStatusExpiry(() => [state])
 
+let refresh
 function run() {
+  refresh?.abort()
   if (!site.value) return
-  const slug = site.value.slug
-  check(slug, state)
-  loadHistory(slug).then((h) => {
-    if (site.value?.slug === slug) history.value = h
+  const { slug } = site.value
+  refresh = new AbortController()
+  const { signal } = refresh
+  check(slug, state, signal)
+  loadHistory(slug, signal).then((summary) => {
+    if (!signal.aborted && summary) history.value = summary
   })
 }
 
-// Client only: never runs during prerender.
-onMounted(run)
-// The component is reused when navigating between two site pages.
-watch(
-  () => site.value?.slug,
-  () => {
-    Object.assign(state, { status: 'checking', ms: null, code: null, checkedAt: null })
-    history.value = null
-    run()
-  },
-)
+onMounted(() => {
+  if (!state.checkedAt || state.status === 'stale') run()
+})
+watch(() => site.value?.slug, () => {
+  Object.assign(state, newState())
+  history.value = null
+  run()
+})
+onUnmounted(() => refresh?.abort())
 
-const BUCKET_LABELS = { up: 'Çalışıyor', down: 'Kesinti', partial: 'Kısmi sorun', none: 'Veri yok' }
+const BUCKET_LABELS = { up: 'Yanıt verdi', down: 'Sunucu hatası', partial: 'Kısmi sorun', none: 'Kesin sonuç yok' }
+const timeZone = 'Europe/Istanbul'
+const timeFormat = new Intl.DateTimeFormat('tr-TR', { timeZone, hour: '2-digit', minute: '2-digit' })
+const dateFormat = new Intl.DateTimeFormat('tr-TR', {
+  timeZone, day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
+})
 const bucketTitle = (i) => {
   const h = history.value
-  const t = new Date((h.from + i * h.bucketSeconds) * 1000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+  const t = timeFormat.format((h.from + i * h.bucketSeconds) * 1000)
   return `${t} · ${BUCKET_LABELS[h.buckets[i]]}`
 }
-const fmtDate = (sec) => new Date(sec * 1000).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+const fmtDate = (sec) => dateFormat.format(sec * 1000)
 const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? ` ${m % 60} dk` : ''}`)
 </script>
 
@@ -56,53 +66,56 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
     </nav>
 
     <article class="panel" :class="state.status">
-      <img :src="favicon(site.url)" alt="" width="56" height="56" />
+      <SiteIcon :site="site" :size="56" />
       <h1>{{ site.name }} çöktü mü?</h1>
       <p class="status">
         <span class="dot"></span>
-        <template v-if="state.status === 'up'">{{ site.name }} şu an çalışıyor.</template>
-        <template v-else-if="state.status === 'down'">{{ site.name }} şu an erişilemiyor.</template>
-        <template v-else-if="state.status === 'unknown'">Durum sunucusuna ulaşılamadı.</template>
-        <template v-else>Kontrol ediliyor…</template>
+        <template v-if="state.status === 'up'">{{ site.name }} son kontrolde izleme sunucumuza yanıt verdi.</template>
+        <template v-else-if="state.status === 'down'">{{ site.name }} son kontrolde izleme sunucumuza art arda sunucu hatası verdi.</template>
+        <template v-else-if="state.status === 'stale'">Son gözlem güncel değil.</template>
+        <template v-else-if="state.pending && !state.checkedAt">Kontrol ediliyor…</template>
+        <template v-else>Güncel durum doğrulanamadı.</template>
       </p>
       <p class="info">
         <span class="badge">{{ label[state.status] }}</span>
         <span v-if="state.code">HTTP {{ state.code }}</span>
         <span v-if="state.ms !== null">{{ state.ms }} ms</span>
-        <span v-if="state.checkedAt">Son kontrol: {{ state.checkedAt }}</span>
+        <time v-if="state.checkedAt" :datetime="state.checkedAt">Son kontrol: {{ dateFormat.format(new Date(state.checkedAt)) }}</time>
       </p>
-      <button :disabled="state.status === 'checking'" @click="run">Yeniden kontrol et</button>
+      <button :disabled="state.pending" @click="run">{{ state.pending ? 'Kontrol ediliyor…' : 'Yeniden kontrol et' }}</button>
+      <p class="monitoring">HTTP kontrolü izleme sunucumuzun bu web adresine erişimini ölçer.</p>
     </article>
 
-    <section v-if="history" class="history">
+    <section class="history">
       <h2>{{ site.name }} son 24 saat</h2>
-      <template v-if="history.coverageHours >= 1 && history.uptime24h !== null">
-        <p class="uptime"><strong>%{{ history.uptime24h }}</strong> erişilebilirlik <small>({{ history.samples24h }} kontrol)</small></p>
-        <div class="bars" role="img" :aria-label="`Son 24 saatlik durum: %${history.uptime24h} erişilebilirlik`">
-          <i v-for="(b, i) in history.buckets" :key="i" :class="b" :title="bucketTitle(i)"></i>
-        </div>
-        <div class="axis"><span>24 saat önce</span><span>Şimdi</span></div>
-        <h3>Son kesintiler</h3>
-        <ul v-if="history.outages.length" class="outages">
-          <li v-for="o in history.outages" :key="o.from">
-            <b>{{ fmtDate(o.from) }}</b> · {{ fmtMin(o.minutes) }}<template v-if="o.ongoing"> · devam ediyor</template>
-          </li>
-        </ul>
-        <p v-else class="muted">Son günlerde kayıtlı bir kesinti yok.</p>
-      </template>
-      <p v-else class="muted">Erişim geçmişi toplanıyor. Birkaç saat içinde burada görünecek.</p>
+      <div class="history-availability">
+        <template v-if="history?.uptime24h != null">
+          <p class="uptime"><strong>%{{ history.uptime24h }}</strong> erişilebilirlik <small>({{ history.samples24h }} kesin sonuç)</small></p>
+          <div class="bars" role="img" :aria-label="`Son 24 saatte kesin sonuç veren kontrollerde %${history.uptime24h} erişilebilirlik`">
+            <i v-for="(b, i) in history.buckets" :key="i" :class="b" :title="bucketTitle(i)"></i>
+          </div>
+          <div class="axis"><span>24 saat önce</span><span>{{ fmtDate(history.asOf) }} itibarıyla</span></div>
+        </template>
+        <p v-else class="muted">Son 24 saat için kesin sonuç veren kontrol kaydı yok.</p>
+        <p v-if="history?.unknown24h" class="muted">{{ history.unknown24h }} sonuç belirsizdi ve orana dahil edilmedi.</p>
+      </div>
+      <h3>Son kesintiler</h3>
+      <ul v-if="history?.outages.length" class="outages">
+        <li v-for="o in history.outages" :key="o.from">
+          <time :datetime="new Date(o.from * 1000).toISOString()"><b>{{ fmtDate(o.from) }}</b></time>
+          · {{ fmtMin(o.minutes) }}<template v-if="o.ongoing"> · son örnekte sürüyordu</template><template v-else-if="!o.recovered"> · bitişi doğrulanamadı</template>
+        </li>
+      </ul>
+      <p v-else class="muted">Son günlerde doğrulanmış kesinti kaydı yok.</p>
     </section>
 
     <section class="about">
       <h2>{{ site.name }} nedir?</h2>
       <p>{{ site.description }}</p>
       <a :href="site.url" target="_blank" rel="noopener">{{ host(site.url) }} adresine git →</a>
-      <ul class="tags">
-        <li v-for="k in site.keywords" :key="k">{{ k }}</li>
-      </ul>
     </section>
 
-    <section class="faq">
+    <section v-if="faq.length" class="faq">
       <h2>Sık sorulan sorular</h2>
       <div v-for="f in faq" :key="f.q" class="qa">
         <h3>{{ f.q }}</h3>
@@ -130,7 +143,7 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
   margin: 20px 0 28px; padding: 36px 24px; text-align: center;
   background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow);
 }
-.panel img { border-radius: 14px; background: var(--bg); padding: 6px; }
+.panel :deep(.favicon) { border-radius: 14px; background: var(--bg); padding: 6px; }
 h1 { margin: 12px 0 8px; font-size: clamp(1.6rem, 5vw, 2.2rem); letter-spacing: -0.03em; }
 .status { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 1.1rem; font-weight: 600; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--wait); box-shadow: 0 0 0 4px var(--wait-bg); }
@@ -153,8 +166,10 @@ section { margin-bottom: 32px; }
 h2 { font-size: 1.2rem; margin: 0 0 10px; }
 h3 { font-size: 1rem; margin: 18px 0 6px; }
 .muted { color: var(--muted); margin: 0; }
+.monitoring { margin: 12px 0 0; color: var(--muted); font-size: .85rem; }
 
 .history { padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+.history-availability { min-height: 112px; }
 .uptime { margin: 0 0 12px; font-size: 1.05rem; }
 .uptime strong { font-size: 1.6rem; letter-spacing: -0.02em; }
 .uptime small { color: var(--muted); }
@@ -164,17 +179,15 @@ h3 { font-size: 1rem; margin: 18px 0 6px; }
 .bars i.down { background: var(--down); }
 .bars i.partial { background: var(--wait); }
 .axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 0.75rem; color: var(--muted); }
-.outages { margin: 0; padding-left: 20px; line-height: 1.8; }
+.outages { margin: 0; overflow-wrap: anywhere; padding-left: 20px; line-height: 1.8; }
 
 .about p, .qa p { color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
 .about a { color: var(--accent); text-decoration: none; font-weight: 500; }
-.tags { list-style: none; padding: 0; margin: 20px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
-.tags li { padding: 4px 12px; border-radius: 999px; font-size: 0.8rem; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
 
 .qa h3 { margin: 16px 0 4px; }
 .qa p { margin: 0; }
 
-.more ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.more ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); }
 .more li a { display: block; padding: 10px 14px; border-radius: 10px; text-decoration: none; color: var(--text); background: var(--surface); border: 1px solid var(--border); font-size: 0.9rem; }
 .more li a:hover { border-color: var(--accent); color: var(--accent); }
 .more .all { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 0.9rem; }

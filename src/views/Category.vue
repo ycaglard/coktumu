@@ -1,22 +1,32 @@
 <script setup>
-import { computed, reactive, onMounted, watch } from 'vue'
+import { computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { sites, categories, findCategoryBySlug, categoryPath } from '../sites.js'
-import { checkMany, newState } from '../check.js'
+import { loadScheduledStatuses, newState, statusSummary, useInitialSnapshot, useStatusExpiry } from '../check.js'
 import SiteCard from '../components/SiteCard.vue'
 import NotFound from './NotFound.vue'
 
 const route = useRoute()
 const category = computed(() => findCategoryBySlug(route.params.slug))
 
-const items = reactive(sites.map((s) => ({ ...s, ...newState() })))
+const initial = useInitialSnapshot()
+const items = reactive(sites.map((s) => ({ ...s, ...newState(initial?.observations[s.slug]) })))
+useStatusExpiry(() => items)
 const list = computed(() => (category.value ? items.filter((i) => i.category === category.value.id) : []))
-const downCount = computed(() => list.value.filter((i) => i.status === 'down').length)
-const loading = computed(() => list.value.some((i) => i.status === 'checking'))
+const summary = computed(() => statusSummary(list.value))
 
-const run = () => checkMany(list.value.map((i) => [i.slug, i]))
-onMounted(run)
+let refresh
+function run() {
+  refresh?.abort()
+  if (!category.value) return
+  refresh = new AbortController()
+  loadScheduledStatuses(list.value, refresh.signal, category.value.slug)
+}
+onMounted(() => {
+  if (!initial) run()
+})
 watch(category, run)
+onUnmounted(() => refresh?.abort())
 </script>
 
 <template>
@@ -29,15 +39,14 @@ watch(category, run)
     <header>
       <h1>{{ category.name }} siteleri çöktü mü?</h1>
       <p class="lead">{{ category.blurb }}</p>
-      <p class="count">
-        <template v-if="loading">{{ list.length }} site kontrol ediliyor…</template>
-        <template v-else-if="downCount">{{ list.length }} siteden <b class="bad">{{ downCount }}</b> tanesi erişilemiyor.</template>
-        <template v-else>{{ list.length }} sitenin tamamı çalışıyor.</template>
-      </p>
+      <p class="count">{{ summary }}</p>
     </header>
 
-    <section class="grid">
-      <SiteCard v-for="s in list" :key="s.slug" :site="s" />
+    <section aria-labelledby="monitored-sites">
+      <h2 id="monitored-sites">İzlenen siteler</h2>
+      <div class="grid">
+        <SiteCard v-for="s in list" :key="s.slug" :site="s" />
+      </div>
     </section>
 
     <section class="causes">
@@ -62,7 +71,6 @@ watch(category, run)
 h1 { margin: 0 0 8px; font-size: clamp(1.6rem, 5vw, 2.3rem); letter-spacing: -0.03em; }
 .lead { margin: 0 0 6px; color: var(--muted); line-height: 1.6; }
 .count { margin: 0 0 24px; font-weight: 600; }
-.bad { color: var(--down); }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
 h2 { font-size: 1.1rem; margin: 36px 0 10px; }
 .causes ul { margin: 0; padding-left: 20px; color: var(--muted); line-height: 1.7; }

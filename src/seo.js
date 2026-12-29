@@ -10,7 +10,6 @@ function tagsFor(head) {
   const meta = (name, content, attr = 'name') => content && t.push({ tag: 'meta', attrs: { [attr]: name, content } })
 
   meta('description', head.description)
-  if (head.keywords?.length) meta('keywords', head.keywords.join(', '))
   meta('robots', head.robots)
   if (head.canonical) t.push({ tag: 'link', attrs: { rel: 'canonical', href: head.canonical } })
 
