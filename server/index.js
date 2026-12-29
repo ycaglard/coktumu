@@ -2,6 +2,7 @@
 //   GET /api/check/:slug  -> { slug, status: 'up'|'down'|'unknown', code, ms, checkedAt, cached }
 //   GET /api/sites        -> list of { slug, name, url }
 // In production it also serves the built front end from ../dist.
+import { createReports, receiveReport } from './reports.js'
 import http from 'node:http'
 import https from 'node:https'
 import { readFile, stat } from 'node:fs/promises'
@@ -13,6 +14,7 @@ import * as history from './history.js'
 import { fillPage } from './render-page.js'
 import { isCanonicalPath, redirectPath } from '../src/paths.js'
 
+const reports = createReports()
 const PORT = process.env.PORT || 3001
 const TIMEOUT_MS = 8_000 // per request
 const DEADLINE_MS = 15_000 // includes any retry
@@ -192,7 +194,16 @@ function initialSnapshot(routePath) {
   const entries = detail
     ? [findSite(detail[1])].filter(Boolean)
     : category ? sites.filter((site) => site.category === category.id) : sites
+  let reportSummary = null
+  if (detail && entries.length) {
+    try {
+      reportSummary = reports.summary(entries[0], now)
+    } catch {
+      console.error('Report totals unavailable for', detail[1])
+    }
+  }
   return {
+    reports: reportSummary,
     observations: scheduledObservations(entries, now),
     history: detail ? history.summary(detail[1], FRESH_FOR_MS, Math.floor(now / 1000)) : null,
   }
@@ -254,6 +265,20 @@ http
       return json(res, 400, { error: 'invalid request URL' })
     }
     const { pathname, searchParams } = requestUrl
+
+    const report = pathname.match(/^\/api\/reports\/([a-z0-9-]+)$/)
+    if (report) {
+      const site = findSite(report[1])
+      if (!site) return json(res, 404, { error: 'unknown site' })
+      if (!['GET', 'POST'].includes(req.method)) return json(res, 405, { error: 'unsupported method' })
+      try {
+        const status = req.method === 'POST' ? await receiveReport(req, site, reports) : 200
+        if (status >= 400 && status !== 409) return json(res, status, { error: 'report rejected' })
+        return json(res, status, reports.summary(site))
+      } catch {
+        return json(res, 503, { error: 'reports unavailable' })
+      }
+    }
 
     if (pathname === '/api/sites') {
       return json(res, 200, sites.map(({ slug, name, url }) => ({ slug, name, url })))

@@ -1,5 +1,6 @@
 // Pure SEO data (no DOM access): used by the router (client) and by the prerender step (build time).
 import { sites, findCategory, sitePath, categoryPath } from './sites.js'
+import { question, serviceTitle } from './service-profile.js'
 import { faqFor } from './service-guides.js'
 
 export const SITE_NAME = 'Çöktü mü?'
@@ -28,14 +29,14 @@ export function siteHead(site) {
   const path = sitePath(site)
   const faq = faqFor(site)
   return {
-    title: `${site.name} çöktü mü? Durum ve kesintiler`,
+    title: serviceTitle(site),
     description: `${site.name} için son HTTP kontrolünün sonucunu, 24 saatlik erişim geçmişini ve kaydedilen kesintileri görün.`,
     canonical: absUrl(path),
     jsonLd: [
       breadcrumbs([
         ['Ana sayfa', '/'],
         [cat.name, categoryPath(cat)],
-        [`${site.name} çöktü mü?`, path],
+        [question(site), path],
       ]),
       ...(faq.length ? [{
         '@context': 'https://schema.org',
@@ -62,7 +63,7 @@ export function categoryHead(cat) {
         '@context': 'https://schema.org',
         '@type': 'ItemList',
         name: `${cat.name} siteleri`,
-        itemListElement: list.map((s, i) => ({ '@type': 'ListItem', position: i + 1, name: `${s.name} çöktü mü?`, url: absUrl(sitePath(s)) })),
+        itemListElement: list.map((s, i) => ({ '@type': 'ListItem', position: i + 1, name: question(s), url: absUrl(sitePath(s)) })),
       },
     ],
   }

@@ -58,9 +58,9 @@ test('production responses use scheduled observations and distinguish inconclusi
     return { status: codes.length > 1 ? codes.shift() : codes[0], body: null }
   }
 
-  const request = async (url) => {
+  const request = async (url, options = {}) => {
     const result = {}
-    await handle({ url }, {
+    await handle({ url, ...options }, {
       writeHead(status, headers) { Object.assign(result, { status, headers }); return this },
       end(body) { result.body = body?.toString() },
     })
@@ -136,7 +136,7 @@ test('production responses use scheduled observations and distinguish inconclusi
       assert.equal(snapshot.history.outages.length, 1)
       assert.equal(snapshot.history.outages[0].recovered, true)
       assert.match(body, /son kontrolde izleme sunucumuza yanıt verdi/)
-      assert.match(body, /<time datetime="[^"]+"[^>]*>Son kontrol:/)
+      assert.match(body, /<time[^>]* datetime="[^"]+"[^>]*>Son kontrol:/)
       assert.match(body, /Son kesintiler/)
       assert.match(body, /<ul class="outages"/)
       assert.match(body, /%50/)
@@ -158,6 +158,26 @@ test('production responses use scheduled observations and distinguish inconclusi
       const category = await request('/kategori/kamu-hizmetleri')
       assert.match(category.body, /1 site yanıt verdi/)
       assert.match(category.body, /güncel durumu bilinmiyor/)
+    })
+
+    await t.test('anonymous reports are separate from scheduled observations', async () => {
+      const url = '/api/reports/e-devlet'
+      const post = (symptom, origin = 'same-origin') => request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'sec-fetch-site': origin },
+        async *[Symbol.asyncIterator]() { yield JSON.stringify({ symptom, token: 'a'.repeat(32) }) },
+      })
+      assert.equal((await post('login', 'cross-site')).status, 403)
+      assert.equal((await post('video')).status, 400)
+      assert.equal((await post('login')).status, 201)
+      assert.equal((await post('login')).status, 409)
+      const expected = { total: 1, counts: { login: 1 } }
+      assert.deepEqual(JSON.parse((await request(url, { method: 'GET' })).body), expected)
+      const { body } = await request('/e-devlet-coktu-mu')
+      assert.match(body, /1 bildirim/)
+      const snapshot = parseSnapshot(body)
+      assert.deepEqual(snapshot.reports, expected)
+      assert.equal(snapshot.observations['e-devlet'].status, 'up')
     })
 
     release()
@@ -219,5 +239,24 @@ test('a late response after navigation cannot overwrite the current status', asy
     assert.equal(state.pending, false)
   } finally {
     globalThis.fetch = realFetch
+  }
+})
+
+test('report storage retains aggregates and enforces time windows', async (t) => {
+  const { createReports } = await import('../server/reports.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'reports-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const store = createReports(dir)
+  const site = findSite('instagram')
+  const token = 'b'.repeat(32)
+  assert.equal(store.submit(site, 'feed', token, 0), 201)
+  assert.equal(store.submit(site, 'feed', token, 899999), 409)
+  assert.equal(store.submit(site, 'feed', token, 900000), 201)
+  assert.ok(!(await readFile(path.join(dir, 'reports/instagram.json'), 'utf8')).includes(token))
+  assert.equal(createReports(dir).summary(site, 900000).total, 2)
+  assert.equal(store.summary(site, 3600000).total, 1)
+  assert.equal(store.summary(site, 4500000).total, 0)
+  for (let i = 0; i <= 60; i++) {
+    assert.equal(store.submit(site, 'feed', String(i).padStart(32, '0'), 4500000), i === 60 ? 429 : 201)
   }
 })

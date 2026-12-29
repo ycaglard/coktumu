@@ -1,8 +1,9 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { sites, categories, categoryPath } from '../sites.js'
+import { sites, categories, categoryPath, findSite, sitePath } from '../sites.js'
 import { checkMany, newState, statusCounts, statusSummary, loadScheduledStatuses, useInitialSnapshot, useStatusExpiry } from '../check.js'
+import { featuredSlugs, question } from '../service-profile.js'
 import CategoryIcon from '../components/CategoryIcon.vue'
 import SiteCard from '../components/SiteCard.vue'
 
@@ -13,6 +14,7 @@ const GAP = 16
 const route = useRoute()
 const router = useRouter()
 
+const featured = featuredSlugs.map(findSite)
 const initial = useInitialSnapshot()
 const items = reactive(sites.map((s) => ({ ...s, ...newState(initial?.observations[s.slug]) })))
 useStatusExpiry(() => items)
@@ -149,6 +151,13 @@ const summary = computed(() => {
       <p>Sık kullanılan sitelerin anlık durumu.</p>
     </header>
 
+    <nav class="featured" aria-labelledby="popular-title">
+      <h2 id="popular-title">Popüler hizmetler</h2>
+      <div>
+        <RouterLink v-for="site in featured" :key="site.slug" :to="sitePath(site)">{{ question(site) }}</RouterLink>
+      </div>
+    </nav>
+
     <section class="banner" :class="summary.cls">
       <span class="pulse"></span>
       <strong>{{ summary.text }}</strong>
@@ -226,6 +235,19 @@ const summary = computed(() => {
 <style scoped>
 .wrap { max-width: 880px; margin: 0 auto; padding: 56px 20px 40px; }
 
+.featured { margin-bottom: 24px; }
+.featured h2 { font-size: 1.05rem; margin: 0 0 12px; }
+.featured div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(178px, 100%), 1fr)); gap: 8px; }
+.featured a {
+  display: flex; align-items: center; padding: 10px 12px; min-height: 44px;
+  border: 1px solid var(--border); background: var(--surface); border-radius: 10px;
+  color: var(--text); text-decoration: none; font-weight: 600; font-size: .86rem;
+}
+.featured a:hover, .featured a:focus-visible { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 520px) {
+  .featured div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .featured a { overflow-wrap: anywhere; padding: 8px; }
+}
 .hero { text-align: center; margin-bottom: 32px; }
 h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 3.4rem); font-weight: 800; letter-spacing: -0.04em; }
 h1 span { color: var(--accent); }

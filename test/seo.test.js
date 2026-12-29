@@ -62,3 +62,20 @@ test('prerendered pages remain discoverable and have unique metadata and matchin
   }
   assert.equal(reached.size, paths.length)
 })
+
+test('featured links lead to brand questions and tailored troubleshooting', async () => {
+  const { featuredSlugs, question } = await import('../src/service-profile.js')
+  const { findSite, sitePath } = await import('../src/sites.js')
+  const { faqFor } = await import('../src/service-guides.js')
+  const nav = (await read('dist/index.html')).match(/<nav[^>]*class="featured"[^>]*>(.*?)<\/nav>/s)[1]
+  assert.equal(new Set(featuredSlugs).size, 12)
+  assert.equal(question(findSite('whatsapp-web')), 'WhatsApp çöktü mü?')
+  for (const site of featuredSlugs.map(findSite)) {
+    const path = sitePath(site)
+    assert.ok(nav.includes('href="' + path + '"'), path)
+    const html = await read('dist' + path + '/index.html')
+    assert.ok(html.includes('<title>' + question(site)), path)
+    assert.ok(html.includes('>' + question(site) + '</h1>'), path)
+    assert.ok(html.includes(faqFor(site)[0].q + '</h3>'), path)
+  }
+})

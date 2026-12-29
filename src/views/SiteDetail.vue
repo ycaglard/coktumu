@@ -3,7 +3,9 @@ import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { findSite, findCategory, categoryPath, sitePath, related } from '../sites.js'
 import { check, loadHistory, newState, label, host, useInitialSnapshot, useStatusExpiry } from '../check.js'
-import { faqFor } from '../service-guides.js'
+import OutageReports from '../components/OutageReports.vue'
+import { question, measurementScope } from '../service-profile.js'
+import { faqFor, troubleshooting } from '../service-guides.js'
 import NotFound from './NotFound.vue'
 import SiteIcon from '../components/SiteIcon.vue'
 
@@ -67,24 +69,27 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
 
     <article class="panel" :class="state.status">
       <SiteIcon :site="site" :size="56" />
-      <h1>{{ site.name }} çöktü mü?</h1>
-      <p class="status">
+      <h1>{{ question(site) }}</h1>
+      <p class="status" role="status">
         <span class="dot"></span>
-        <template v-if="state.status === 'up'">{{ site.name }} son kontrolde izleme sunucumuza yanıt verdi.</template>
-        <template v-else-if="state.status === 'down'">{{ site.name }} son kontrolde izleme sunucumuza art arda sunucu hatası verdi.</template>
+        <template v-if="state.status === 'up'">{{ host(site.url) }} son kontrolde izleme sunucumuza yanıt verdi.</template>
+        <template v-else-if="state.status === 'down'">{{ host(site.url) }} art arda sunucu hatası verdi.</template>
         <template v-else-if="state.status === 'stale'">Son gözlem güncel değil.</template>
         <template v-else-if="state.pending && !state.checkedAt">Kontrol ediliyor…</template>
         <template v-else>Güncel durum doğrulanamadı.</template>
       </p>
+      <time v-if="state.checkedAt" class="observed" :datetime="state.checkedAt">Son kontrol: {{ dateFormat.format(new Date(state.checkedAt)) }} TSİ</time>
+      <p v-else class="observed">Henüz doğrulanmış kontrol zamanı yok.</p>
       <p class="info">
         <span class="badge">{{ label[state.status] }}</span>
         <span v-if="state.code">HTTP {{ state.code }}</span>
         <span v-if="state.ms !== null">{{ state.ms }} ms</span>
-        <time v-if="state.checkedAt" :datetime="state.checkedAt">Son kontrol: {{ dateFormat.format(new Date(state.checkedAt)) }}</time>
       </p>
       <button :disabled="state.pending" @click="run">{{ state.pending ? 'Kontrol ediliyor…' : 'Yeniden kontrol et' }}</button>
-      <p class="monitoring">HTTP kontrolü izleme sunucumuzun bu web adresine erişimini ölçer.</p>
+      <p class="monitoring">{{ measurementScope(site) }}</p>
     </article>
+
+    <OutageReports :key="site.slug" :site="site" />
 
     <section class="history">
       <h2>{{ site.name }} son 24 saat</h2>
@@ -109,24 +114,29 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
       <p v-else class="muted">Son günlerde doğrulanmış kesinti kaydı yok.</p>
     </section>
 
+    <section class="faq">
+      <h2>{{ site.name }} açılmıyorsa ne yapabilirsiniz?</h2>
+      <div v-for="f in faq" :key="f.q" class="qa">
+        <h3>{{ f.q }}</h3>
+        <p>{{ f.a }}</p>
+      </div>
+      <div v-if="!faq.length" class="qa">
+        <p>Önce <a :href="site.url" rel="noopener" target="_blank">{{ host(site.url) }}</a> adresini doğrudan açmayı deneyin. {{ troubleshooting(site) }}</p>
+      </div>
+      <a v-if="site.slug === 'netflix-tr'" href="https://help.netflix.com/tr/is-netflix-down">Netflix resmî hizmet durumu</a>
+      <a v-if="site.slug === 'chatgpt'" href="https://status.openai.com/">OpenAI resmî hizmet durumu</a>
+    </section>
+
     <section class="about">
       <h2>{{ site.name }} nedir?</h2>
       <p>{{ site.description }}</p>
       <a :href="site.url" target="_blank" rel="noopener">{{ host(site.url) }} adresine git →</a>
     </section>
 
-    <section v-if="faq.length" class="faq">
-      <h2>Sık sorulan sorular</h2>
-      <div v-for="f in faq" :key="f.q" class="qa">
-        <h3>{{ f.q }}</h3>
-        <p>{{ f.a }}</p>
-      </div>
-    </section>
-
     <section v-if="others.length" class="more">
       <h2>{{ category.name }} kategorisindeki diğer siteler</h2>
       <ul>
-        <li v-for="o in others" :key="o.slug"><RouterLink :to="sitePath(o)">{{ o.name }} çöktü mü?</RouterLink></li>
+        <li v-for="o in others" :key="o.slug"><RouterLink :to="sitePath(o)">{{ question(o) }}</RouterLink></li>
       </ul>
       <RouterLink :to="categoryPath(category)" class="all">Tüm {{ category.name }} siteleri →</RouterLink>
     </section>
@@ -145,8 +155,10 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
 }
 .panel :deep(.favicon) { border-radius: 14px; background: var(--bg); padding: 6px; }
 h1 { margin: 12px 0 8px; font-size: clamp(1.6rem, 5vw, 2.2rem); letter-spacing: -0.03em; }
-.status { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 1.1rem; font-weight: 600; }
-.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--wait); box-shadow: 0 0 0 4px var(--wait-bg); }
+.observed { display: block; font-size: .95rem; margin: 8px 0 0; font-weight: 600; }
+.faq a { color: var(--accent); overflow-wrap: anywhere; }
+.status { overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 1.1rem; font-weight: 600; }
+.dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--wait); box-shadow: 0 0 0 4px var(--wait-bg); }
 .up .dot { background: var(--up); box-shadow: 0 0 0 4px var(--up-bg); }
 .down .dot { background: var(--down); box-shadow: 0 0 0 4px var(--down-bg); }
 .up .status { color: var(--up); }
