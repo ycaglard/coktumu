@@ -85,7 +85,32 @@ const guides = {
   ],
 }
 
+const pilotGuides = {
+  instagram: [
+    'Instagram mesajları neden gitmiyor?',
+    'Önce başka bir sohbetin ve Instagram akışının yüklenip yüklenmediğine bakın. Yalnızca tek bir sohbet etkileniyorsa o sohbetteki uyarıyı kontrol edin. Birden fazla sohbette sorun varsa mesajları uygulamada ve tarayıcıda karşılaştırın.',
+  ],
+  'whatsapp-web': [
+    'WhatsApp mesajları neden gönderilmiyor?',
+    'Mesajın yanında saat simgesi görünüyorsa telefonda Wi-Fi ile mobil veri arasında geçiş yapıp mesajın gönderilip gönderilmediğine bakın. Telefonda mesaj gidiyor ancak WhatsApp Web’de gitmiyorsa Bağlı Cihazlar bölümünde tarayıcı oturumunu kontrol edin.',
+  ],
+  'e-devlet': [
+    'e-Devlet’e neden giriş yapamıyorum?',
+    'Resmî turkiye.gov.tr adresinden giriş ekranını açın ve hata mesajının şifre, doğrulama adımı veya ekranın yüklenmesiyle ilgili olup olmadığına bakın. Giriş başarılıysa ancak bir kurum sayfası açılmıyorsa ilgili kurumun duyurularını kontrol edin.',
+  ],
+  akbank: [
+    'Akbank Mobil neden açılmıyor?',
+    'Uygulamanın güncel sürümünü resmî uygulama mağazasından kontrol edin. Giriş ekranı açılmıyorsa Wi-Fi ve mobil veriyle ayrı ayrı deneyin. Para transferi veya ödeme sırasında hata aldıysanız aynı işlemi tekrarlamadan önce durumunu bankanın resmî kanallarından doğrulayın.',
+  ],
+}
+
 export function faqFor(site) {
-  const entry = Object.hasOwn(guides, site.slug) ? guides[site.slug] : null
-  return entry ? [{ q: entry[0], a: entry[1] }] : []
+  if (!Object.hasOwn(guides, site.slug)) return []
+  const [q, a] = guides[site.slug]
+  const entries = [{ q, a }]
+  if (Object.hasOwn(pilotGuides, site.slug)) {
+    const [q, a] = pilotGuides[site.slug]
+    entries.push({ q, a })
+  }
+  return entries
 }
