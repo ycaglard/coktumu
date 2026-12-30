@@ -5,7 +5,7 @@ import { findSite, findCategory, categoryPath, sitePath, related } from '../site
 import { check, loadHistory, newState, label, host, useInitialSnapshot, useStatusExpiry } from '../check.js'
 import OutageReports from '../components/OutageReports.vue'
 import { question, measurementScope } from '../service-profile.js'
-import { faqFor, troubleshooting } from '../service-guides.js'
+import { faqFor } from '../service-guides.js'
 import NotFound from './NotFound.vue'
 import SiteIcon from '../components/SiteIcon.vue'
 
@@ -105,13 +105,40 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
         <p v-if="history?.unknown24h" class="muted">{{ history.unknown24h }} sonuç belirsizdi ve orana dahil edilmedi.</p>
       </div>
       <h3>Son kesintiler</h3>
+      <p class="muted">Son 7 günde en az iki ardışık sunucu hatasıyla doğrulanan son 5 olay. Saatler TSİ, süreler yaklaşık.</p>
       <ul v-if="history?.outages.length" class="outages">
         <li v-for="o in history.outages" :key="o.from">
-          <time :datetime="new Date(o.from * 1000).toISOString()"><b>{{ fmtDate(o.from) }}</b></time>
-          · {{ fmtMin(o.minutes) }}<template v-if="o.ongoing"> · son örnekte sürüyordu</template><template v-else-if="!o.recovered"> · bitişi doğrulanamadı</template>
+          <b>{{ fmtDate(o.from) }} · {{ fmtMin(o.minutes) }}</b>
+          <ol>
+            <li>{{ fmtDate(o.from) }} · İlk sunucu hatası gözlendi.</li>
+            <li v-if="o.confirmedAt">{{ fmtDate(o.confirmedAt) }} · İkinci kontrol hatayı doğruladı.</li>
+            <li v-if="o.failedChecks > 2">{{ fmtDate(o.lastFailure) }} · Son hata kaydedildi ({{ o.failedChecks }} başarısız kontrol).</li>
+            <li v-if="o.recovered">{{ fmtDate(o.to) }} · Sunucu yeniden yanıt verdi.</li>
+            <li v-else-if="o.ongoing">Son kontrolde sorun sürüyordu.</li>
+            <li v-else>Ölçüm kesintisi veya belirsiz sonuç nedeniyle bitişi doğrulanamadı.</li>
+          </ol>
         </li>
       </ul>
-      <p v-else class="muted">Son günlerde doğrulanmış kesinti kaydı yok.</p>
+      <p v-else-if="!history || !history.samples24h" class="muted">Yakın dönem için yeterli ölçüm yok.</p>
+      <p v-else class="muted">Mevcut ölçümlerde doğrulanmış kesinti kaydı yok.</p>
+      <template v-if="history?.periods?.length">
+        <h3>30 ve 90 günlük erişim geçmişi</h3>
+        <p class="muted">Bugün hariç, Türkiye saatine göre. Kesin sonuçlar dönemin en az %95’ini kapsadığında istatistikler gösterilir.</p>
+        <div class="periods">
+          <section v-for="p in history.periods" :key="p.days">
+            <h4>Son {{ p.days }} gün</h4>
+            <small>{{ p.start }} – {{ p.end }}</small>
+            <p>Ölçüm kapsamı %{{ p.coverage }} · {{ p.samples }} kesin, {{ p.unknown }} belirsiz sonuç</p>
+            <template v-if="p.availability != null">
+              <strong>%{{ p.availability }} erişilebilirlik</strong>
+              <p>{{ p.incidents }} doğrulanmış kesinti</p>
+              <p v-if="p.meanMs != null">Ortalama yanıt süresi {{ p.meanMs }} ms</p>
+            </template>
+            <p v-else class="muted">Yeterli veri bekleniyor.</p>
+          </section>
+        </div>
+        <small>Erişilebilirlik, kesin HTTP kontrollerinde başarılı yanıtların oranıdır. Yanıt süresi yalnızca başarılı kontrollerden hesaplanır. Kesintiler ikinci hata gününde sayılır.</small>
+      </template>
     </section>
 
     <section class="faq">
@@ -119,9 +146,6 @@ const fmtMin = (m) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa${m % 60 ? 
       <div v-for="f in faq" :key="f.q" class="qa">
         <h3>{{ f.q }}</h3>
         <p>{{ f.a }}</p>
-      </div>
-      <div v-if="!faq.length" class="qa">
-        <p>Önce <a :href="site.url" rel="noopener" target="_blank">{{ host(site.url) }}</a> adresini doğrudan açmayı deneyin. {{ troubleshooting(site) }}</p>
       </div>
       <a v-if="site.slug === 'netflix-tr'" href="https://help.netflix.com/tr/is-netflix-down">Netflix resmî hizmet durumu</a>
       <a v-if="site.slug === 'chatgpt'" href="https://status.openai.com/">OpenAI resmî hizmet durumu</a>
@@ -191,6 +215,11 @@ h3 { font-size: 1rem; margin: 18px 0 6px; }
 .bars i.down { background: var(--down); }
 .bars i.partial { background: var(--wait); }
 .axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 0.75rem; color: var(--muted); }
+.periods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin-bottom: 12px; }
+.periods section { border: 1px solid var(--border); padding: 14px; border-radius: 12px; }
+.periods h4 { margin: 0 0 4px; }
+.periods p { margin: 8px 0; }
+.outages ol { padding-left: 20px; margin-bottom: 12px; }
 .outages { margin: 0; overflow-wrap: anywhere; padding-left: 20px; line-height: 1.8; }
 
 .about p, .qa p { color: var(--muted); line-height: 1.7; margin: 0 0 12px; }

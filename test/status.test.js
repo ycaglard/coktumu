@@ -138,6 +138,12 @@ test('production responses use scheduled observations and distinguish inconclusi
       assert.match(body, /son kontrolde izleme sunucumuza yanıt verdi/)
       assert.match(body, /<time[^>]* datetime="[^"]+"[^>]*>Son kontrol:/)
       assert.match(body, /Son kesintiler/)
+      assert.match(body, /İkinci kontrol hatayı doğruladı/)
+      assert.match(body, /Sunucu yeniden yanıt verdi/)
+      assert.match(body, /30 ve 90 günlük erişim geçmişi/)
+      assert.deepEqual(snapshot.history.periods.map(p => p.days), [30, 90])
+      assert.equal(snapshot.history.outages[0].failedChecks, 2)
+      assert.equal(snapshot.history.outages[0].confirmedAt, fixtures['e-devlet'][2][0])
       assert.match(body, /<ul class="outages"/)
       assert.match(body, /%50/)
 

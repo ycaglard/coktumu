@@ -1,5 +1,8 @@
+import { diagnostics } from './service-diagnostics.js'
+
 // Publish FAQ markup only for questions with service-specific guidance on the page.
 const guides = {
+  ...diagnostics,
   'whatsapp-web': [
     'WhatsApp Web açılıyor ama QR kodu bağlanmıyorsa ne yapabilirim?',
     'Önce telefondan bir mesajın gönderilip gönderilmediğine bakın. Telefon çalışıyorsa web sayfasını yenileyip Bağlı cihazlar bölümünden yeni kodu tarayın. Yalnızca kendi bilgisayarınızdaki kodu kullanın.',
@@ -85,24 +88,4 @@ const guides = {
 export function faqFor(site) {
   const entry = Object.hasOwn(guides, site.slug) ? guides[site.slug] : null
   return entry ? [{ q: entry[0], a: entry[1] }] : []
-}
-
-// For services without a curated FAQ, pair the actual probe target with a relevant diagnostic.
-const diagnostics = {
-  social: 'Oturum açmadan herkese açık bir sayfayı deneyin. Ardından uygulamada akış ve giriş ekranını ayrı ayrı kontrol edin.',
-  streaming: 'Aynı içeriği başka bir cihazda ve farklı bir içeriği aynı cihazda açmayı deneyin.',
-  shopping: 'Ana sayfa, ürün araması ve sepeti ayrı ayrı deneyin. Ödeme yarıda kaldıysa yeniden denemeden önce sipariş geçmişine bakın.',
-  finance: 'Herkese açık duyurulara bakın. Hesap işlemi sırasında hata aldıysanız işlemi tekrarlamadan önce işlem geçmişini kontrol edin.',
-  telecom: 'Wi-Fi ve mobil veriyle aynı adresi deneyin. Birden çok site yalnızca tek bağlantıda açılmıyorsa bağlantı sağlayıcınızın duyurularına bakın.',
-  travel: 'Arama sonuçları ile rezervasyon ekranını ayrı kontrol edin. Ödeme hatasından sonra tekrar denemeden önce bilet veya rezervasyon kaydınıza bakın.',
-  news: 'Ana sayfa açılıyorsa başka bir haberin bağlantısını deneyin. Tek bir bağlantı çalışmıyorsa haber başlığını site içinde arayın.',
-  sports: 'Ana sayfanın yanı sıra farklı bir karşılaşma veya haber sayfasını açın. Tek bir canlı akıştaki gecikme sitenin tamamını etkilemeyebilir.',
-  gaming: 'Hesap girişini ve oyun sunucusuna bağlantıyı ayrı kontrol edin. Yalnızca bir bölge etkileniyorsa o bölgenin bakım duyurularına bakın.',
-  tech: 'Herkese açık ana sayfayı ve hata aldığınız özelliği ayrı ayrı deneyin. Hesapla ilgili hatalar için hizmetin destek sayfasına bakın.',
-  gov: 'Kurumun ana sayfasını ve işlem ekranını ayrı ayrı kontrol edin. Yalnızca girişte sorun varsa kimlik doğrulama ekranındaki hata mesajını inceleyin.',
-  other: 'Bağlantıyı farklı bir ağdan deneyin. Ana sayfa açılıyorsa sorun yaşadığınız bölüme menüden tekrar gidin.',
-}
-
-export function troubleshooting(site) {
-  return diagnostics[site.category]
 }

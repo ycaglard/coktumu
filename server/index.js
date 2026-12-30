@@ -139,7 +139,7 @@ function getStatus(site) {
 
 // Only the scheduled sampler writes history. A recently cached check can serve as
 // a sample, using its actual timestamp so it cannot be counted twice.
-history.load()
+history.load(SAMPLE_EVERY_MS / 1000)
 let sampling = false
 async function sampleAll() {
   if (sampling) return

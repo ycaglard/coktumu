@@ -1,6 +1,7 @@
 // Samples use [epoch seconds, status, latency, HTTP code]. Legacy 0/1 samples stay on disk until expiry.
 // Zero dependencies: a JSON file (server/data/history.json). Fine for ~hundreds of sites; move to SQLite if it grows.
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { aggregate, windows, prune } from './reliability.js'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,13 +18,25 @@ const now = () => Math.floor(Date.now() / 1000)
 
 let data = {} // slug -> [[unixSeconds, ok(1|0), ms|null], ...] (oldest first)
 let dirty = false
+let daily = {}
+let interval = 300
+function accumulate(slug, sample) {
+  if (Array.isArray(sample)) aggregate(daily[slug] ??= { days: {} }, sample, interval)
+}
 
-export function load() {
+export function load(intervalSeconds = 300) {
+  interval = intervalSeconds
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8'))
+    daily = saved?._daily ?? {}
+    delete saved?._daily
     data = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
   } catch {
     data = {}
+    daily = {}
+  }
+  for (const [slug, rows] of Object.entries(data)) {
+    if (Array.isArray(rows)) for (const sample of rows) accumulate(slug, sample)
   }
 }
 
@@ -33,7 +46,8 @@ export function save() {
   for (const slug of Object.keys(data)) data[slug] = (Array.isArray(data[slug]) ? data[slug] : []).filter((s) => Array.isArray(s) && s[0] >= cutoff)
   mkdirSync(dir, { recursive: true })
   const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify(data))
+  for (const series of Object.values(daily)) prune(series, now())
+  writeFileSync(tmp, JSON.stringify({ ...data, _daily: daily }))
   renameSync(tmp, file) // atomic: a crash mid-write can't corrupt the file
   dirty = false
 }
@@ -45,6 +59,7 @@ export function record(observation) {
   const samples = data[slug]
   if ((samples.at(-1)?.[0] ?? 0) >= ts) return
   samples.push([ts, status, ms, code])
+  accumulate(slug, samples.at(-1))
   dirty = true
 }
 
@@ -92,6 +107,9 @@ export function summary(slug, freshForMs, t = now()) {
     if (run && run.n >= MIN_OUTAGE_SAMPLES) {
       outages.push({
         from: run.from,
+        confirmedAt: run.confirmedAt,
+        lastFailure: run.last,
+        failedChecks: run.n,
         to: end,
         minutes: Math.max(1, Math.round((end - run.from) / 60)),
         ongoing: outcome === 'ongoing',
@@ -107,6 +125,7 @@ export function summary(slug, freshForMs, t = now()) {
       run ??= { from: ts, n: 0 }
       run.last = ts
       run.n++
+      if (run.n === MIN_OUTAGE_SAMPLES) run.confirmedAt = ts
     } else if (run) {
       if (status === 'up') close(ts, 'recovered')
       else close(run.last, 'unknown')
@@ -126,6 +145,7 @@ export function summary(slug, freshForMs, t = now()) {
     samples24h: total,
     unknown24h: unknown,
     coverageHours: samples.length ? Math.max(0, Math.round(((t - samples[0][0]) / 3600) * 10) / 10) : 0,
+    periods: windows(daily[slug], t),
     outages: outages.slice(-5).reverse(),
   }
 }

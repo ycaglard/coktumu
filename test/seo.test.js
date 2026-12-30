@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { sites } from '../src/sites.js'
+import { faqFor } from '../src/service-guides.js'
 import { isCanonicalPath, paths, retiredPaths, validatePaths } from '../src/paths.js'
 
 const projectFile = (name) => new URL('../' + name, import.meta.url)
@@ -53,7 +55,8 @@ test('prerendered pages remain discoverable and have unique metadata and matchin
       }
     }
   }
-  assert.ok(curatedFAQs >= 8, 'The streaming pilot and priority guides are present')
+  assert.equal(curatedFAQs, sites.length)
+  assert.equal(new Set(sites.map(site => faqFor(site)[0].a)).size, sites.length)
   const reached = new Set(['/'])
   for (let i = 0; i < 2; i++) {
     for (const source of [...reached]) {
